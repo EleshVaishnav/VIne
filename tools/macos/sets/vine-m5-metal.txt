@@ -1,0 +1,55 @@
+# Tuned for 16 GB Apple Silicon Macs running VIne's own D3D12-on-Metal
+# stack (`VICTORY_HOST=metal`, bypassing D3DMetal): `victory-d3d12` +
+# `victory-dxgi` + `victorymsc` + `winemetal`.
+#
+# Use with:
+#   VICTORY_SET=vine-m5-metal tools/macos/victory.sh run --console series-s --execute <path>
+#
+# Environment variables already set override lines here. Keep direct-memory
+# switches off on 16 GB unified memory to avoid wired-page OOM.
+
+# Direct Metal host route (bypasses D3DMetal) + Metal batching defaults
+VICTORY_HOST=metal
+VICTORY_CLAMP_GROUPS=1
+VICTORY_D3D12_WRITABLE_ALIAS=1
+VICTORY_D3D12_DISPATCH_BARRIERS=d3d12
+VICTORY_D3D12_GPU_DEBUG=0
+VICTORY_D3D12_INDIRECT_ENCODERS=0
+VICTORY_D3D12_LEAN=2
+
+# 720p Series S output & console upscaler
+VICTORY_OUTPUT=1280x720
+VICTORY_UPSCALER=6
+
+# Memory & swap protection tuned for 16 GB unified memory
+VICTORY_RAM_LOW=0.15
+VICTORY_RAM_FREE=0.20
+VICTORY_EVICT_HEAP_UAV=1
+VICTORY_SPILL_SHADERS=1
+
+# Core translation, fault tracking, hash-table spin guard, and store patching
+VICTORY_PATCH_MASKED=all
+VICTORY_FAULT_TRACKING=1
+VICTORY_NO_HANG_WATCHDOG=1
+VICTORY_GUARD_LOOKUP=1
+
+# Wine Mach semaphores, async submission, and ambient light path
+WINEMSYNC=1
+VICTORY_ASYNC_SUBMIT=1
+VICTORY_STEP_OVER=pool
+VICTORY_AMBIENT=1
+
+# Fast heap sync and list caching (m1max baseline)
+VICTORY_QUICK_SYNC=1
+VICTORY_DISJOINT_SPANS=1
+VICTORY_CENSUS_FAST=1
+VICTORY_PLACED_AT_ONCE=keep
+VICTORY_HEAP_WALK_CACHE=1
+VICTORY_SLOT_STRIPES=1
+VICTORY_SLOT_GROUP=1
+VICTORY_LIST_FAST=1
+VICTORY_TABLE_MEMO=1
+
+# Shader write-analysis caching and multi-worker loading pool
+VICTORY_WRITTEN_CACHE=1
+VICTORY_PIPELINE_POOL=auto
