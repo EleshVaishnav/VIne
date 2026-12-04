@@ -37,9 +37,13 @@ Reproducible automated runs on `Mac17,3` (`Apple M5`, `8` GPU cores, `16 GB` uni
 
 | Run | Host Backend | Warmup / Measured | Median Frame | Avg Frame | Avg Draws | Peak VRAM Used | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `vine-metal-run2` | `metal` (`victory-d3d12`) | `120 / 60` | **`257.76 ms`** (`3.88 fps`) | `261.47 ms` | `4,558.0` | **`6,037.3 MB`** | `0` black frames, `0` device removals |
-| `ab-pair/metal-01` | `metal` (`victory-d3d12`) | `180 / 60` | **`285.41 ms`** (`3.50 fps`) | `311.50 ms` | `4,637.1` | **`6,070.7 MB`** | `2,655` `MTLBinaryArchive` hits (`0.62 ms` each) |
+| `ab-pair/metal-02` (latest `main`) | `metal` (`victory-d3d12`) | `180 / 60` | **`243.72 ms`** (`4.10 fps`) | **`266.05 ms`** (`3.76 fps`) | `4,563.7` | `6,606.3 MB` | **`+17.1%` median FPS vs baseline; `-47.3%` CPU prepare (`103.2 -> 54.4 ms`)** |
+| `vine-metal-run2` | `metal` (`victory-d3d12`) | `120 / 60` | `257.76 ms` (`3.88 fps`) | `261.47 ms` | `4,558.0` | **`6,037.3 MB`** | `0` black frames, `0` device removals |
+| `ab-pair/metal-01` | `metal` (`victory-d3d12`) | `180 / 60` | `285.41 ms` (`3.50 fps`) | `311.50 ms` | `4,637.1` | `6,070.7 MB` | `2,655` `MTLBinaryArchive` hits (`0.62 ms` each) |
 | `ab-pair/d3d12-01` | `d3d12` (`D3DMetal`) | `180 / 60` | `292.83 ms` (`3.41 fps`) | `303.54 ms` | `4,594.1` | `7,045.3 MB` | `~974 MB` higher peak VRAM vs `VICTORY_HOST=metal` |
+
+> [!TIP]
+> **Built for 16 GB Apple Silicon Macs too:** Unlike builds requiring `32–128 GB` unified memory, `VICTORY_SET=vine-m5-metal` stays safely inside a `16 GB` host memory envelope using bounded `WrapTable` span indexing (`O(log N)`), lockless `VICTORY_GUARD_FAST=1`, direct `VICTORY_DESCRIPTOR_STORES=1`, merged blit encoders, and `VICTORY_GRAPHICS_BUDGET_MS=20`. Independent second-Mac benchmarks (`M1`–`M5`, especially `24–64 GB` Pro/Max) are welcome!
 
 ## How it works
 
