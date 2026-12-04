@@ -34,9 +34,60 @@ pub(crate) const COMPUTE_BUDGET: Duration = Duration::from_secs(10);
 /// or being made: a backstop should a pipeline never be started.
 pub(crate) const COMPUTE_WAIT_MAX: Duration = Duration::from_secs(120);
 
-/// How often a waiting compute dispatch looks at whether its pipeline has
-/// been in the making for longer than [`COMPUTE_BUDGET`].
-const COMPUTE_WAIT_SLICE: Duration = Duration::from_millis(50);
+/// How often a waiting compute dispatch checks `making_elapsed()` against
+/// `compute_budget` (short slice prevents multi-millisecond oversleep).
+const COMPUTE_WAIT_SLICE: Duration = Duration::from_millis(2);
+
+/// Parses a non-negative millisecond switch (`VICTORY_GRAPHICS_BUDGET_MS`),
+/// falling back to `default` when unset or invalid.
+pub(crate) fn graphics_budget_from(value: Option<&str>) -> Duration {
+    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(ms) => Duration::from_millis(ms),
+        None => GRAPHICS_BUDGET,
+    }
+}
+
+/// Parses a positive millisecond switch (`VICTORY_COMPUTE_BUDGET_MS`), falling
+/// back to `COMPUTE_BUDGET` when unset, `0`, or invalid so frame-1 compute is
+/// not accidentally dropped.
+pub(crate) fn compute_budget_from(value: Option<&str>) -> Duration {
+    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(ms) if ms > 0 => Duration::from_millis(ms),
+        _ => COMPUTE_BUDGET,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn graphics_budget() -> Duration {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let budget =
+            graphics_budget_from(std::env::var("VICTORY_GRAPHICS_BUDGET_MS").ok().as_deref());
+        if budget != GRAPHICS_BUDGET {
+            tracing::info!(
+                ms = budget.as_millis() as u64,
+                "per-frame graphics pipeline wait budget overridden (VICTORY_GRAPHICS_BUDGET_MS)"
+            );
+        }
+        budget
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn compute_budget() -> Duration {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let budget =
+            compute_budget_from(std::env::var("VICTORY_COMPUTE_BUDGET_MS").ok().as_deref());
+        if budget != COMPUTE_BUDGET {
+            tracing::info!(
+                ms = budget.as_millis() as u64,
+                "per-pipeline compute compile wait budget overridden (VICTORY_COMPUTE_BUDGET_MS)"
+            );
+        }
+        budget
+    })
+}
 
 /// The wall-clock window a title frame's compute waits share, past which its
 /// compute dispatches are dropped; `None`: no window, a compute dispatch
@@ -212,13 +263,13 @@ pub(crate) struct WaitBudgets {
 }
 
 impl WaitBudgets {
-    /// The runtime's: [`GRAPHICS_BUDGET`], [`COMPUTE_BUDGET`] and the
-    /// window `VICTORY_COMPUTE_FRAME_BUDGET` asks for (none by default).
+    /// The runtime's budgets (overridable via `VICTORY_GRAPHICS_BUDGET_MS`,
+    /// `VICTORY_COMPUTE_BUDGET_MS`, and `VICTORY_COMPUTE_FRAME_BUDGET`).
     #[cfg(windows)]
     pub(crate) fn new() -> Self {
         Self::with_frame_window(
-            GRAPHICS_BUDGET,
-            COMPUTE_BUDGET,
+            graphics_budget(),
+            compute_budget(),
             compute_frame_window(),
             COMPUTE_WAIT_MAX,
         )
@@ -271,9 +322,17 @@ impl WaitBudgets {
             && making_elapsed() < self.compute_budget
             && started.elapsed() < self.compute_wait_max
         {
-            let rest = self.compute_wait_max.saturating_sub(started.elapsed());
+            let make_rest = self.compute_budget.saturating_sub(making_elapsed());
+            let rest = self
+                .compute_wait_max
+                .saturating_sub(started.elapsed())
+                .min(make_rest)
+                .min(COMPUTE_WAIT_SLICE);
+            if rest.is_zero() {
+                break;
+            }
             held = cond
-                .wait_timeout(held, rest.min(COMPUTE_WAIT_SLICE))
+                .wait_timeout(held, rest)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
@@ -686,5 +745,19 @@ mod tests {
         assert_eq!(frame_window_from(None, false), Some(COMPUTE_BUDGET));
         assert_eq!(frame_window_from(Some("soon"), false), Some(COMPUTE_BUDGET));
         assert_eq!(frame_window_from(Some("soon"), true), None);
+    }
+
+    #[test]
+    fn ms_budget_switches_override_defaults_cleanly() {
+        let ms = Duration::from_millis;
+        assert_eq!(graphics_budget_from(None), GRAPHICS_BUDGET);
+        assert_eq!(graphics_budget_from(Some("0")), ms(0));
+        assert_eq!(graphics_budget_from(Some(" 20 ")), ms(20));
+        assert_eq!(graphics_budget_from(Some("bad")), GRAPHICS_BUDGET);
+
+        assert_eq!(compute_budget_from(None), COMPUTE_BUDGET);
+        assert_eq!(compute_budget_from(Some("0")), COMPUTE_BUDGET);
+        assert_eq!(compute_budget_from(Some(" 35 ")), ms(35));
+        assert_eq!(compute_budget_from(Some("bad")), COMPUTE_BUDGET);
     }
 }
