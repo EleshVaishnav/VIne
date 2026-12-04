@@ -11,6 +11,8 @@ Focused on the direct Metal host route (<code>VICTORY_HOST=metal</code>: <code>v
 <img alt="GPL-3.0 licence" src="https://img.shields.io/badge/licence-GPL--3.0-lightgrey">
 </p>
 
+[![RepoRanker](https://reporanker.com/badge/EleshVaishnav/VIne)](https://reporanker.com/repos/EleshVaishnav/VIne)
+
 <p align="center">
 If you want to follow or contribute to the Apple Silicon runtime, please star the repo and read <a href="CONTRIBUTING.md">CONTRIBUTING.md</a>. Help is welcome at every level.
 </p>
