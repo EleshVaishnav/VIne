@@ -124,9 +124,10 @@ pub(crate) fn usage(desc: &D3D12_RESOURCE_DESC, metal: u32) -> u32 {
 }
 
 /// Texture views made so far, by (texture, format, type, levels, slices,
-/// swizzle).
+/// swizzle). Read-shared so parallel descriptor writers never serialize on hits.
 type ViewKey = (Handle, u32, u32, u32, u32, u32, u32, [u8; 4]);
-static VIEWS: Mutex<Option<HashMap<ViewKey, (Handle, u64)>>> = Mutex::new(None);
+static VIEWS: std::sync::RwLock<Option<HashMap<ViewKey, (Handle, u64)>>> =
+    std::sync::RwLock::new(None);
 
 /// The resource ID of a view of `r` as `format` and `kind`, of `levels` from
 /// `level` and `count` slices from `slice`, its channels as D3D12's
@@ -254,9 +255,12 @@ fn view_of(
     let key = (
         r.texture, metal, kind, level, levels, slice, count, swizzle.0,
     );
-    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    let views = views.get_or_insert_with(HashMap::new);
-    if let Some(&found) = views.get(&key) {
+    if let Some(&found) = VIEWS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+    {
         return found;
     }
     let mut id = 0;
@@ -278,11 +282,24 @@ fn view_of(
         eprintln!("victory-d3d12: no Metal view of a texture as {format:?}, type {kind}");
         return (r.texture, r.texture_id);
     }
-    // A view is an object of its own to Metal's residency, beside its
-    // texture's memory.
+    // Register residency before publishing in `VIEWS` so concurrent readers never submit an unregistered view.
     residency::add(v);
-    views.insert(key, (v, id));
-    (v, id)
+    let mut duplicate = false;
+    let out = {
+        let mut guard = VIEWS.write().unwrap_or_else(|e| e.into_inner());
+        let views = guard.get_or_insert_with(HashMap::new);
+        if let Some(&found) = views.get(&key) {
+            duplicate = true;
+            found
+        } else {
+            views.insert(key, (v, id));
+            (v, id)
+        }
+    };
+    if duplicate {
+        residency::release(gpu, v);
+    }
+    out
 }
 
 /// The entry of a texture SRV of `r`.
@@ -460,9 +477,9 @@ pub(crate) fn uav(r: &Resource, d: Option<&D3D12_UNORDERED_ACCESS_VIEW_DESC>) ->
 }
 
 /// Texture-buffer views made so far, by (buffer, start, format, width):
-/// the view and its resource ID.
+/// the view and its resource ID. Read-shared on hits.
 type BufferViews = HashMap<(Handle, u64, u32, u64), (Handle, u64)>;
-static BUFFER_VIEWS: Mutex<Option<BufferViews>> = Mutex::new(None);
+static BUFFER_VIEWS: std::sync::RwLock<Option<BufferViews>> = std::sync::RwLock::new(None);
 
 /// Lazily allocated 1-texel zeroed texture-buffer views by Metal pixel format,
 /// used as a valid fallback when a typed buffer view is empty or cannot be
@@ -574,49 +591,64 @@ pub(crate) fn typed_buffer(
     }
     let effective_count = width.saturating_sub(skip);
     let key = (r.buffer, start, f.metal, width);
-    let mut views_guard = BUFFER_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    let views = views_guard.get_or_insert_with(HashMap::new);
-    let (tex, id) = match views.get(&key) {
-        Some(&(t, id)) => (t, id),
-        None => {
-            let mut info = TextureInfo {
-                pixel_format: f.metal,
-                width: width as u32,
-                height: 1,
-                depth: 1,
-                array_length: 1,
-                bits: TextureInfo::bits(
-                    texture_type::BUFFER,
-                    1,
-                    1,
-                    texture_usage::SHADER_READ | texture_usage::SHADER_WRITE,
-                ),
-                options: victory_metal::STORAGE_SHARED,
-                ..Default::default()
-            };
-            let row = (width * elem).next_multiple_of(256);
-            // SAFETY: a winemetal call on our buffer; `info` outlives it.
-            let t = unsafe { (gpu.wm.MTLBuffer_newTexture)(r.buffer, &mut info, start, row) };
-            if t == 0 {
-                eprintln!(
-                    "victory-d3d12: no texture-buffer view as {format:?} (pf={}, start={start:#x}, width={width}, row={row:#x}, buf_end={buf_end:#x}, desc_w={:#x})",
-                    f.metal, r.desc.Width
-                );
-                drop(views_guard);
-                let (dummy_tex, dummy_id) = dummy_typed_buffer(gpu, f.metal);
-                return (
-                    DescriptorEntry {
-                        gpu_va: r.gpu + offset,
-                        texture_view_id: dummy_id,
-                        metadata: 1 << 63,
-                    },
-                    if dummy_tex != 0 { dummy_tex } else { r.buffer },
-                );
-            }
-            residency::add(t);
-            views.insert(key, (t, info.gpu_resource_id));
-            (t, info.gpu_resource_id)
+    let cached = BUFFER_VIEWS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key).copied());
+    let (tex, id) = if let Some((t, id)) = cached {
+        (t, id)
+    } else {
+        let mut info = TextureInfo {
+            pixel_format: f.metal,
+            width: width as u32,
+            height: 1,
+            depth: 1,
+            array_length: 1,
+            bits: TextureInfo::bits(
+                texture_type::BUFFER,
+                1,
+                1,
+                texture_usage::SHADER_READ | texture_usage::SHADER_WRITE,
+            ),
+            options: victory_metal::STORAGE_SHARED,
+            ..Default::default()
+        };
+        let row = (width * elem).next_multiple_of(256);
+        // SAFETY: a winemetal call on our buffer; `info` outlives it.
+        let t = unsafe { (gpu.wm.MTLBuffer_newTexture)(r.buffer, &mut info, start, row) };
+        if t == 0 {
+            eprintln!(
+                "victory-d3d12: no texture-buffer view as {format:?} (pf={}, start={start:#x}, width={width}, row={row:#x}, buf_end={buf_end:#x}, desc_w={:#x})",
+                f.metal, r.desc.Width
+            );
+            let (dummy_tex, dummy_id) = dummy_typed_buffer(gpu, f.metal);
+            return (
+                DescriptorEntry {
+                    gpu_va: r.gpu + offset,
+                    texture_view_id: dummy_id,
+                    metadata: 1 << 63,
+                },
+                if dummy_tex != 0 { dummy_tex } else { r.buffer },
+            );
         }
+        residency::add(t);
+        let mut duplicate = false;
+        let out = {
+            let mut guard = BUFFER_VIEWS.write().unwrap_or_else(|e| e.into_inner());
+            let views = guard.get_or_insert_with(HashMap::new);
+            if let Some(&(existing_t, existing_id)) = views.get(&key) {
+                duplicate = true;
+                (existing_t, existing_id)
+            } else {
+                views.insert(key, (t, info.gpu_resource_id));
+                (t, info.gpu_resource_id)
+            }
+        };
+        if duplicate {
+            residency::release(gpu, t);
+        }
+        out
     };
     (
         DescriptorEntry {
@@ -1097,7 +1129,7 @@ pub(crate) fn forget_views(texture: Handle, buffer: Handle) {
     let Some(gpu) = gpu() else { return };
     let mut gone: Vec<Handle> = Vec::new();
     if texture != 0
-        && let Some(views) = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        && let Some(views) = VIEWS.write().unwrap_or_else(|e| e.into_inner()).as_mut()
     {
         views.retain(|k, v| {
             let keep = k.0 != texture;
@@ -1109,7 +1141,7 @@ pub(crate) fn forget_views(texture: Handle, buffer: Handle) {
     }
     if buffer != 0
         && let Some(views) = BUFFER_VIEWS
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
     {

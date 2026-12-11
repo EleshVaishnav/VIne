@@ -27,6 +27,41 @@ pub struct ResidencyParams {
 
 const _: () = assert!(size_of::<ResidencyParams>() == 312);
 
+/// Prevents macOS App Nap from throttling render/submit threads in-process.
+fn suppress_app_nap() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        // NSActivityUserInitiated | NSActivityLatencyCritical (NSActivityUserInteractive)
+        const ACTIVITY_USER_INTERACTIVE: u64 = 0x00FF_FFFF | (1 << 20) | 0xFF_0000_0000;
+        let info_cls = objc_getClass(c"NSProcessInfo".as_ptr());
+        let str_cls = objc_getClass(c"NSString".as_ptr());
+        if info_cls.is_null() || str_cls.is_null() {
+            return;
+        }
+        let info = send!(info_cls, c"processInfo"; -> Id);
+        let reason = send!(
+            str_cls,
+            c"stringWithUTF8String:",
+            c"VIne real-time Metal workload".as_ptr() => *const std::ffi::c_char;
+            -> Id
+        );
+        if info.is_null() || reason.is_null() {
+            return;
+        }
+        let token = send!(
+            info,
+            c"beginActivityWithOptions:reason:",
+            ACTIVITY_USER_INTERACTIVE => u64,
+            reason => Id;
+            -> Id
+        );
+        if !token.is_null() {
+            // Intentionally retained for process lifetime so App Nap stays off.
+            send!(token, c"retain"; -> Id);
+        }
+    });
+}
+
 /// Applies `p`, making the set first if there is none.
 ///
 /// # Safety
@@ -37,6 +72,7 @@ pub unsafe fn apply(p: &mut ResidencyParams) -> Result<(), String> {
     // 15's residency sets), on the caller's objects.
     unsafe {
         let pool = objc_autoreleasePoolPush();
+        suppress_app_nap();
         let result = (|| {
             if p.set == 0 {
                 let class = objc_getClass(c"MTLResidencySetDescriptor".as_ptr());

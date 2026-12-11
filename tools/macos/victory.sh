@@ -245,6 +245,14 @@ wide_lists() {
 if [ "${1:-}" = run ]; then
     (cd "$ROOT" && wide_lists "$@")
 fi
+# Ad-hoc sign the Wine binaries if unsigned so MetalFX temporal scalers initialize
+# cleanly instead of falling back to spatial or disabling.
+wine_unix="$(dirname "$WINE")/../lib/wine/x86_64-unix/wine"
+for bin in "$WINE" "$wine_unix"; do
+    if [ -x "$bin" ] && ! codesign -v "$bin" >/dev/null 2>&1; then
+        codesign -f -s - "$bin" >/dev/null 2>&1 || true
+    fi
+done
 # Keep the Mac and its display awake while VIne runs. Runs left alone
 # stopped on the loading artwork at 0.8 fps, and a --cache pre-build paused
 # for about 16 minutes, while the same builds went on with someone at the Mac

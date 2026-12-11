@@ -18,9 +18,10 @@ VICTORY_D3D12_INDIRECT_ENCODERS=0
 VICTORY_D3D12_LEAN=2
 VICTORY_D3D12_COPY_ENCODERS=merge
 
-# 720p Series S output & console upscaler
+# 720p Series S output with Apple MetalFX temporal upscaling (VICTORY_UPSCALER=7)
 VICTORY_OUTPUT=1280x720
-VICTORY_UPSCALER=6
+VICTORY_UPSCALER=7
+VICTORY_METALFX=temporal
 
 # Memory & swap protection tuned for 16 GB unified memory
 VICTORY_RAM_LOW=0.15
