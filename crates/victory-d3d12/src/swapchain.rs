@@ -540,6 +540,7 @@ impl SwapChain {
                 } else {
                     (present.MTLCommandBuffer_presentDrawable)(cmdbuf, drawable);
                 }
+                residency::attach(gpu, cmdbuf);
                 (wm.MTLCommandBuffer_commit)(cmdbuf);
                 submit::phase(submit::Phase::PresentWait);
                 (wm.MTLCommandBuffer_waitUntilCompleted)(cmdbuf);

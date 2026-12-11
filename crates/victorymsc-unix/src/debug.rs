@@ -39,6 +39,12 @@ pub const PUSH: u32 = 2;
 pub const POP: u32 = 3;
 /// Why the command buffer `object` failed, with its encoders' states.
 pub const REPORT: u32 = 4;
+/// Attaches up to 8 residency sets (`p.text` -> `*const u64`, `p.out_len` count)
+/// to command buffer `object`.
+pub const ATTACH_RESIDENCY: u32 = 5;
+/// Probes whether command buffers on queue `object` support per-CB residency
+/// (`VICTORY_D3D12_PER_CB_RESIDENCY != 0` and `[MTLCommandBuffer useResidencySet:]`).
+pub const PER_CB_RESIDENCY: u32 = 6;
 
 #[link(name = "Metal", kind = "framework")]
 unsafe extern "C" {
@@ -131,6 +137,21 @@ pub unsafe fn run(p: &mut DebugParams) -> Result<(), String> {
                     std::ptr::copy_nonoverlapping(report.as_ptr(), p.out, n);
                     p.out.add(n).write(0);
                 }
+            }
+            ATTACH_RESIDENCY => {
+                let n = (p.out_len as usize).min(8);
+                let mut sets = [0u64; 8];
+                if n > 0 && !p.text.is_null() {
+                    let ptr = p.text.cast::<u64>();
+                    for (i, slot) in sets.iter_mut().take(n).enumerate() {
+                        *slot = ptr.add(i).read_unaligned();
+                    }
+                    crate::residency::attach(object, &sets[..n]);
+                }
+                p.result = 1;
+            }
+            PER_CB_RESIDENCY => {
+                p.result = u64::from(crate::residency::per_cb_enabled(p.object));
             }
             _ => return Err("no such operation".into()),
         }

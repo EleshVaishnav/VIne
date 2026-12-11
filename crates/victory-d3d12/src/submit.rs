@@ -1032,6 +1032,7 @@ impl Batch {
             ENCODING_COMMITTED.store(u64::from(self.committed), Ordering::Relaxed);
             phase(Phase::Committing);
             let _t = prof::time(prof::P::Commit);
+            residency::attach(self.gpu, done.cmdbuf);
             // SAFETY: a winemetal call on our command buffer.
             unsafe { (self.gpu.wm.MTLCommandBuffer_commit)(done.cmdbuf) };
             phase(Phase::Encoding);

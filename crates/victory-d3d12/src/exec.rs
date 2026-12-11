@@ -326,6 +326,7 @@ fn run_blit(gpu: &Gpu, c: &CmdBase) {
         let encoder = (wm.MTLCommandBuffer_blitCommandEncoder)(cmdbuf);
         (wm.MTLBlitCommandEncoder_encodeCommands)(encoder, c);
         (wm.MTLCommandEncoder_endEncoding)(encoder);
+        residency::attach(gpu, cmdbuf);
         (wm.MTLCommandBuffer_commit)(cmdbuf);
         (wm.MTLCommandBuffer_waitUntilCompleted)(cmdbuf);
         (wm.NSObject_release)(pool);

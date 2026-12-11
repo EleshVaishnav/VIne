@@ -6,13 +6,17 @@
 //! macOS), `active` stays false and draws and dispatches declare what they
 //! use, as before.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::*;
 
 /// Lock-free mirror of `STATE.set != 0 && !STATE.failed`, queried on every draw
 /// and dispatch without locking `STATE`.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static MAIN_SET: AtomicU64 = AtomicU64::new(0);
+static TILES_SET: AtomicU64 = AtomicU64::new(0);
+static PENDING_MAIN: AtomicBool = AtomicBool::new(false);
+static PENDING_TILES: AtomicBool = AtomicBool::new(false);
 
 /// Minimum number of ready in-set retired allocations before `flush` triggers a
 /// pure-removal `MTLResidencySet` commit between frames when no additions are
@@ -111,6 +115,7 @@ pub(crate) fn add_tiles(h: Handle) {
         let mut t = tiles();
         if !t.failed {
             t.pending.push(h);
+            PENDING_TILES.store(true, Ordering::Release);
             return;
         }
     }
@@ -159,10 +164,14 @@ pub(crate) fn leave_tiles(gpu: &Gpu, h: Handle) {
 /// lets go of what no work still uses (the work up to `done`).
 fn flush_tiles(gpu: &Gpu, done: u64) {
     if !own_set() {
+        PENDING_TILES.store(false, Ordering::Release);
         return;
     }
     let mut t = tiles();
     if t.failed || (t.pending.is_empty() && !t.retired.iter().any(|r| r.2 <= done)) {
+        if t.pending.is_empty() {
+            PENDING_TILES.store(false, Ordering::Release);
+        }
         return;
     }
     let mut remove = Vec::new();
@@ -192,6 +201,7 @@ fn flush_tiles(gpu: &Gpu, done: u64) {
 pub(crate) fn add(h: Handle) {
     if h != 0 {
         state().pending.push(h);
+        PENDING_MAIN.store(true, Ordering::Release);
     }
 }
 
@@ -309,6 +319,8 @@ fn flush_inner(gpu: &Gpu, force_remove: bool) {
 
     if !s.failed && (needs_add || !remove.is_empty()) {
         apply(gpu, &mut s, &remove, true);
+    } else if s.pending.is_empty() {
+        PENDING_MAIN.store(false, Ordering::Release);
     }
 
     // Aliases must only be freed after the buffers over them have been
@@ -339,20 +351,72 @@ fn flush_inner(gpu: &Gpu, force_remove: bool) {
 /// Commits of a residency set that took this long are told (the first 200).
 const SLOW_COMMIT_MS: u128 = 50;
 
+/// Returns `true` when residency sets bind per command buffer (`useResidencySet:`)
+/// instead of queue-wide (`addResidencySet:`).
+pub(crate) fn per_cb(gpu: &Gpu) -> bool {
+    static PER_CB: OnceLock<bool> = OnceLock::new();
+    *PER_CB.get_or_init(|| {
+        let on = gpu.msc.is_some_and(|m| m.per_cb_residency(gpu.queue));
+        if on {
+            tracing::info!("victory-d3d12: residency sets bind per command buffer (useResidencySet:)");
+            eprintln!("victory-d3d12: residency sets bind per command buffer (useResidencySet:)");
+        }
+        on
+    })
+}
+
+/// Flushes any new allocations pending since submission start, then attaches
+/// active residency sets to `cmdbuf` when per-CB residency is enabled.
+pub(crate) fn attach(gpu: &Gpu, cmdbuf: Handle) {
+    if cmdbuf == 0 || !per_cb(gpu) {
+        return;
+    }
+    if std::env::var_os("VICTORY_D3D12_NO_RESIDENCY").is_some() {
+        return;
+    }
+    if !ACTIVE.load(Ordering::Acquire)
+        || PENDING_MAIN.load(Ordering::Acquire)
+        || PENDING_TILES.load(Ordering::Acquire)
+    {
+        flush_inner(gpu, false);
+    }
+    if !ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let sets = [
+        MAIN_SET.load(Ordering::Acquire),
+        TILES_SET.load(Ordering::Acquire),
+    ];
+    if let Some(msc) = gpu.msc
+        && (sets[0] != 0 || sets[1] != 0)
+    {
+        // SAFETY: `cmdbuf` is an uncommitted Metal command buffer and `sets` holds live residency sets.
+        unsafe { msc.attach_residency(cmdbuf, &sets) };
+    }
+}
+
 /// Commits `s`'s pending additions and `remove` to its set: the one set
 /// (`main`) or the tiles' ([`TILES`]), made first if need be.
 fn apply(gpu: &Gpu, s: &mut State, remove: &[Handle], main: bool) {
     let Some(msc) = gpu.msc else {
         s.failed = true;
         if main {
+            PENDING_MAIN.store(false, Ordering::Release);
             ACTIVE.store(false, Ordering::Release);
         } else {
+            PENDING_TILES.store(false, Ordering::Release);
             let add = std::mem::take(&mut s.pending);
             state().pending.extend(add);
+            PENDING_MAIN.store(true, Ordering::Release);
         }
         return;
     };
     let add = std::mem::take(&mut s.pending);
+    if main {
+        PENDING_MAIN.store(false, Ordering::Release);
+    } else {
+        PENDING_TILES.store(false, Ordering::Release);
+    }
     let first = s.set == 0;
     let started = std::time::Instant::now();
     // SAFETY: our device, queue and set; the allocations are live (a
@@ -380,6 +444,9 @@ fn apply(gpu: &Gpu, s: &mut State, remove: &[Handle], main: bool) {
             );
             s.failed = true;
             state().pending.extend(add);
+            PENDING_MAIN.store(true, Ordering::Release);
+        } else {
+            TILES_SET.store(s.set, Ordering::Release);
         }
         return;
     }
@@ -391,5 +458,6 @@ fn apply(gpu: &Gpu, s: &mut State, remove: &[Handle], main: bool) {
         eprintln!("victory-d3d12: no residency set ({why}); draws declare what they use");
         s.failed = true;
     }
+    MAIN_SET.store(if s.failed { 0 } else { s.set }, Ordering::Release);
     ACTIVE.store(s.set != 0 && !s.failed, Ordering::Release);
 }

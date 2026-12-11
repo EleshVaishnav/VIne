@@ -1625,6 +1625,35 @@ impl Msc {
         Some(String::from_utf8_lossy(&out[..end]).into_owned())
     }
 
+    /// Returns `true` when `victorymsc.so` enables per-command-buffer
+    /// `useResidencySet:` on `queue` instead of queue-wide `addResidencySet:`.
+    pub fn per_cb_residency(&self, queue: Handle) -> bool {
+        self.debug_call(6, queue, std::ptr::null(), &mut [])
+            .is_some_and(|r| r != 0)
+    }
+
+    /// Attaches non-zero `MTLResidencySet` handles in `sets` to `cmdbuf` via
+    /// `[MTLCommandBuffer useResidencySet:]`.
+    ///
+    /// # Safety
+    /// `cmdbuf` and every non-zero element of `sets` must be live Metal objects.
+    pub unsafe fn attach_residency(&self, cmdbuf: Handle, sets: &[Handle]) -> bool {
+        let Some(debug) = self.debug else {
+            return false;
+        };
+        let mut p = DebugParams {
+            op: 5,
+            reserved: 0,
+            object: cmdbuf,
+            text: sets.as_ptr().cast(),
+            out: std::ptr::null_mut(),
+            out_len: sets.len() as u64,
+            result: 0,
+        };
+        // SAFETY: caller guarantees `cmdbuf`, `sets`, and handles live across the call.
+        unsafe { debug((&raw mut p).cast()) == 0 }
+    }
+
     /// Adds `add` to and removes `remove` from the residency set of `queue`
     /// in `set` (made, and added to the queue, while `*set` is 0), then
     /// commits it.

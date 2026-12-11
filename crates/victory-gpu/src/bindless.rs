@@ -946,26 +946,47 @@ impl Inner {
     }
 }
 
-/// Single-entry cache of `(copy_ptr, uav) -> hull_idx` kept on the stack for
-/// the duration of one `Viewed::set_batch_resolved` or `clear_batch` call
-/// under `Inner`'s lock. Invalidated whenever `hulls.swap_remove` runs.
+/// Fixed-size 8-entry associative cache from `(copy_ptr, uav)` to
+/// `Inner::hulls` index, avoiding repeated `HashMap` probes during a batched
+/// heap sync where neighboring slots reference several distinct buffers.
+/// Invalidated whenever `hulls.swap_remove` runs.
 #[derive(Default)]
-struct HullCache(Option<((usize, bool), u32)>);
+struct HullCache {
+    entries: [Option<((usize, bool), u32)>; 8],
+    next: usize,
+}
 
 impl HullCache {
     #[inline]
     fn get(&self, key: (usize, bool)) -> Option<u32> {
-        self.0.and_then(|(k, idx)| (k == key).then_some(idx))
+        for slot in &self.entries {
+            if let Some((k, idx)) = *slot
+                && k == key
+            {
+                return Some(idx);
+            }
+        }
+        None
     }
 
     #[inline]
     fn set(&mut self, key: (usize, bool), idx: u32) {
-        self.0 = Some((key, idx));
+        for slot in &mut self.entries {
+            if let Some((k, existing)) = slot
+                && *k == key
+            {
+                *existing = idx;
+                return;
+            }
+        }
+        self.entries[self.next] = Some((key, idx));
+        self.next = (self.next + 1) & 7;
     }
 
     #[inline]
     fn clear(&mut self) {
-        self.0 = None;
+        self.entries = [None; 8];
+        self.next = 0;
     }
 }
 
@@ -1651,24 +1672,38 @@ fn resolve_views(
     updates: &[(u32, BatchUpdate<'_>)],
     hasher: impl std::hash::BuildHasher,
 ) -> Vec<Option<Seen>> {
-    let mut cache = HashMap::with_hasher(hasher);
-    updates
+    let view_updates = updates
         .iter()
-        .filter_map(|(_, update)| match update {
-            BatchUpdate::View(v, made) => {
-                let key = (std::ptr::from_ref(*v) as usize, *made);
-                let entry = cache.entry(key).or_insert_with(|| {
-                    if *made {
-                        seen(v)
-                    } else {
-                        Some(Seen::Left(left_kind(v)))
-                    }
-                });
-                Some(entry.clone())
-            }
-            _ => None,
-        })
-        .collect()
+        .filter(|(_, u)| matches!(u, BatchUpdate::View(..)))
+        .count();
+    if view_updates == 0 {
+        return Vec::new();
+    }
+    let resolve = |v: &View, made: bool| {
+        if made {
+            seen(v)
+        } else {
+            Some(Seen::Left(left_kind(v)))
+        }
+    };
+    if view_updates == 1 {
+        let Some((_, BatchUpdate::View(v, made))) =
+            updates.iter().find(|(_, u)| matches!(u, BatchUpdate::View(..)))
+        else {
+            return Vec::new();
+        };
+        return vec![resolve(v, *made)];
+    }
+    let mut cache = HashMap::with_capacity_and_hasher(view_updates.min(64), hasher);
+    let mut out = Vec::with_capacity(view_updates);
+    for (_, update) in updates {
+        if let BatchUpdate::View(v, made) = update {
+            let key = (std::ptr::from_ref(*v) as usize, *made);
+            let entry = cache.entry(key).or_insert_with(|| resolve(v, *made));
+            out.push(entry.clone());
+        }
+    }
+    out
 }
 
 /// What a made view reads that title memory feeds.
@@ -4568,5 +4603,26 @@ void main(uint3 id : SV_DispatchThreadID) {
         let inner = viewed.inner.lock().unwrap();
         assert_eq!(inner.hulls.len(), 1);
         assert!(Arc::ptr_eq(&inner.hulls[0].shadow, &a));
+    }
+
+    #[test]
+    fn hull_cache_tracks_wraparound_and_overwrite() {
+        let mut cache = HullCache::default();
+        for i in 0..12usize {
+            cache.set((i + 1, i % 2 == 0), i as u32);
+        }
+        // Entries 0..4 were overwritten in the 8-entry ring; entries 4..12 remain.
+        for i in 0..4usize {
+            assert_eq!(cache.get((i + 1, i % 2 == 0)), None);
+        }
+        for i in 4..12usize {
+            assert_eq!(cache.get((i + 1, i % 2 == 0)), Some(i as u32));
+        }
+        // Updating an existing key replaces in place without evicting a sibling.
+        cache.set((5, true), 99);
+        assert_eq!(cache.get((5, true)), Some(99));
+        assert_eq!(cache.get((6, false)), Some(5));
+        cache.clear();
+        assert_eq!(cache.get((5, true)), None);
     }
 }

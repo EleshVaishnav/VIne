@@ -4,8 +4,9 @@
 //! removals come in batches and are committed together.
 
 use std::ffi::CStr;
+use std::sync::OnceLock;
 
-use crate::objc::{Id, objc_autoreleasePoolPop, objc_autoreleasePoolPush, objc_getClass};
+use crate::objc::{Id, Sel, objc_autoreleasePoolPop, objc_autoreleasePoolPush, objc_getClass, sel};
 
 /// A batch of changes to a queue's residency set, as both sides lay it out
 /// (`victory_metal::ResidencyParams`).
@@ -62,6 +63,48 @@ fn suppress_app_nap() {
     });
 }
 
+/// Whether allocations bind per command buffer (`[MTLCommandBuffer useResidencySet:]`)
+/// rather than queue-wide (`[MTLCommandQueue addResidencySet:]`). Opt out with
+/// `VICTORY_D3D12_PER_CB_RESIDENCY=0`.
+pub fn per_cb_enabled(queue: u64) -> bool {
+    if std::env::var("VICTORY_D3D12_PER_CB_RESIDENCY").is_ok_and(|v| v.trim() == "0") {
+        return false;
+    }
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        if queue == 0 {
+            return false;
+        }
+        // SAFETY: creating a disposable autoreleased command buffer and probing `useResidencySet:`.
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let cb = send!(queue as Id, c"commandBuffer"; -> Id);
+            let ok = !cb.is_null()
+                && send!(cb, c"respondsToSelector:", sel(c"useResidencySet:") => Sel; -> u8) != 0;
+            objc_autoreleasePoolPop(pool);
+            ok
+        }
+    })
+}
+
+/// Attaches non-zero `MTLResidencySet` handles in `sets` to `cmdbuf` via
+/// `[MTLCommandBuffer useResidencySet:]`.
+///
+/// # Safety
+/// `cmdbuf` must be a live `MTLCommandBuffer` and every non-zero entry in `sets`
+/// must be a live `MTLResidencySet`.
+pub unsafe fn attach(cmdbuf: Id, sets: &[u64]) {
+    if cmdbuf.is_null() {
+        return;
+    }
+    for &set in sets {
+        if set != 0 {
+            // SAFETY: caller guarantees `cmdbuf` and `set` are live Metal objects.
+            unsafe { send!(cmdbuf, c"useResidencySet:", set as Id => Id; -> ()) };
+        }
+    }
+}
+
 /// Applies `p`, making the set first if there is none.
 ///
 /// # Safety
@@ -93,7 +136,9 @@ pub unsafe fn apply(p: &mut ResidencyParams) -> Result<(), String> {
                 if set.is_null() {
                     return Err(describe(error));
                 }
-                send!(p.queue as Id, c"addResidencySet:", set => Id; -> ());
+                if !per_cb_enabled(p.queue) {
+                    send!(p.queue as Id, c"addResidencySet:", set => Id; -> ());
+                }
                 p.set = set as u64;
             }
             let set = p.set as Id;
