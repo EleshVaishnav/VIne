@@ -37,7 +37,8 @@ Reproducible automated runs on `Mac17,3` (`Apple M5`, `8` GPU cores, `16 GB` uni
 
 | Run | Host Backend | Warmup / Measured | Median Frame | Avg Frame | Avg Draws | Peak VRAM Used | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ab-pair/metal-04` (latest `main`) | `metal` (`victory-d3d12` + `MetalFX`) | `180 / 600` | **`208.64 ms`** (`4.79 fps`) | **`215.21 ms`** (`4.65 fps`) | `4,540.0` | `6,732.0 MB` | **`+40.5%` median FPS vs `D3DMetal`; `-56.3%` CPU prepare (`45.1 ms`); `600` world frames `0` black / `0` OOM** |
+| `ab-pair/metal-06` (latest `main`, `0e4488c`) | `metal` (`victory-d3d12` + `useResidencySet:` + `MetalFX`) | `180 / 60` | **`206.89 ms`** (`4.83 fps`) | **`210.33 ms`** (`4.75 fps`) | `4,519.6` | `7,062.3 MB` | **`+41.5%` median FPS vs `D3DMetal`; `42.8 ms` CPU prepare (`heap views synced 11.9 ms`); `0` black / `0` OOM** |
+| `ab-pair/metal-04` (`97adea8`) | `metal` (`victory-d3d12` + `MetalFX`) | `180 / 600` | `208.64 ms` (`4.79 fps`) | `215.21 ms` (`4.65 fps`) | `4,540.0` | `6,732.0 MB` | Sustained `600`-frame run; `-56.3%` CPU prepare (`45.1 ms`); `0` black / `0` OOM |
 | `ab-pair/metal-02` | `metal` (`victory-d3d12`) | `180 / 60` | `243.72 ms` (`4.10 fps`) | `266.05 ms` (`3.76 fps`) | `4,563.7` | `6,606.3 MB` | `-47.3%` CPU prepare (`103.2 -> 54.4 ms`) |
 | `vine-metal-run2` | `metal` (`victory-d3d12`) | `120 / 60` | `257.76 ms` (`3.88 fps`) | `261.47 ms` | `4,558.0` | **`6,037.3 MB`** | `0` black frames, `0` device removals |
 | `ab-pair/metal-01` | `metal` (`victory-d3d12`) | `180 / 60` | `285.41 ms` (`3.50 fps`) | `311.50 ms` | `4,637.1` | `6,070.7 MB` | `2,655` `MTLBinaryArchive` hits (`0.62 ms` each) |
