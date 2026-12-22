@@ -4578,35 +4578,48 @@ void main(uint3 id : SV_DispatchThreadID) {
         };
         let a = Shadow::new_aliased(buf_a, data_a, gpu_a, 0x1000_0000, 0x10000, 0);
         let b = Shadow::new_aliased(buf_b, data_b, gpu_b, 0x2000_0000, 0x10000, 0);
-        let viewed = Viewed::with_options(true, true, true);
         let seen_a = Some(Seen::Buffer(a.clone(), 0x1000_0000, 0x1000, false));
         let seen_b1 = Some(Seen::Buffer(b.clone(), 0x2000_0000, 0x1000, false));
         let seen_b2 = Some(Seen::Buffer(b.clone(), 0x2000_2000, 0x1000, false));
-        let epoch = crate::shadow::lookup_epoch();
-
         let mut retry = Vec::new();
-        viewed.set_batch_resolved::<true>(
-            &[
-                (0, BatchUpdate::Quick(&seen_a, epoch)),
-                (1, BatchUpdate::Quick(&seen_b1, epoch)),
-                (2, BatchUpdate::Quick(&seen_b1, epoch)),
-            ],
-            &mut retry,
-        );
-        assert!(retry.is_empty());
+        let mut viewed = Viewed::with_options(true, true, true);
+        // Global `lookup_epoch()` can be bumped by parallel shadow tests; retry
+        // only when an unrelated test advances the epoch between read and call.
+        for attempt in 0..5 {
+            viewed = Viewed::with_options(true, true, true);
+            retry.clear();
+            let epoch = crate::shadow::lookup_epoch();
+            viewed.set_batch_resolved::<true>(
+                &[
+                    (0, BatchUpdate::Quick(&seen_a, epoch)),
+                    (1, BatchUpdate::Quick(&seen_b1, epoch)),
+                    (2, BatchUpdate::Quick(&seen_b1, epoch)),
+                ],
+                &mut retry,
+            );
+            if !retry.is_empty() && attempt < 4 {
+                continue;
+            }
+            assert!(retry.is_empty());
 
-        // Clear slot 0 (removes hull 0 via swap_remove, moving `b` to index 0),
-        // then mutate slot 1 in place on `b`, clear slot 2 on `b`, and replace
-        // slot 1 with `a` — all inside one batch sharing `HullCache`.
-        viewed.set_batch_resolved::<true>(
-            &[
-                (0, BatchUpdate::Clear),
-                (1, BatchUpdate::Quick(&seen_b2, epoch)),
-                (2, BatchUpdate::Clear),
-                (1, BatchUpdate::Quick(&seen_a, epoch)),
-            ],
-            &mut retry,
-        );
+            // Clear slot 0 (removes hull 0 via swap_remove, moving `b` to index 0),
+            // then mutate slot 1 in place on `b`, clear slot 2 on `b`, and replace
+            // slot 1 with `a` — all inside one batch sharing `HullCache`.
+            let epoch = crate::shadow::lookup_epoch();
+            viewed.set_batch_resolved::<true>(
+                &[
+                    (0, BatchUpdate::Clear),
+                    (1, BatchUpdate::Quick(&seen_b2, epoch)),
+                    (2, BatchUpdate::Clear),
+                    (1, BatchUpdate::Quick(&seen_a, epoch)),
+                ],
+                &mut retry,
+            );
+            if !retry.is_empty() && attempt < 4 {
+                continue;
+            }
+            break;
+        }
         assert!(retry.is_empty());
         assert_eq!(viewed.range_at(0), None);
         assert_eq!(
