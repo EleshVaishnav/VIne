@@ -984,9 +984,16 @@ impl HullCache {
     }
 
     #[inline]
-    fn clear(&mut self) {
-        self.entries = [None; 8];
-        self.next = 0;
+    fn on_swap_remove(&mut self, removed_idx: u32, last_idx: u32) {
+        for slot in &mut self.entries {
+            if let Some((_, idx)) = slot {
+                if *idx == removed_idx {
+                    *slot = None;
+                } else if *idx == last_idx {
+                    *idx = removed_idx;
+                }
+            }
+        }
     }
 }
 
@@ -1340,9 +1347,9 @@ impl Inner {
                             }
                         }
                         if remove_copy {
-                            hull_cache.clear();
                             self.hull_pos.remove(&hull_key);
                             let last_idx = (self.hulls.len() - 1) as u32;
+                            hull_cache.on_swap_remove(idx, last_idx);
                             let removed = self.hulls.swap_remove(idx as usize);
                             self.remove_hull_index(idx, removed.bit);
                             if idx != last_idx {
@@ -1501,13 +1508,20 @@ impl Viewed {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut hull_cache = HullCache::default();
         let (mut unordered_changed, mut hulls_changed) = (false, false);
+        // Safe to hoist while holding `self.inner`: `unregister` bumps the
+        // epoch before acquiring this lock to evict the old copy.
+        let current_epoch = if QUICK {
+            crate::shadow::lookup_epoch()
+        } else {
+            0
+        };
         for (index, update) in updates {
             let index = *index;
             // Unregister changes the epoch before acquiring this lock to evict
             // the old copy. Do not reinsert an entry after its eviction.
             if QUICK
                 && let BatchUpdate::Quick(_, epoch) = update
-                && *epoch != crate::shadow::lookup_epoch()
+                && *epoch != current_epoch
             {
                 retry.push(index);
                 continue;
@@ -4622,7 +4636,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         cache.set((5, true), 99);
         assert_eq!(cache.get((5, true)), Some(99));
         assert_eq!(cache.get((6, false)), Some(5));
-        cache.clear();
-        assert_eq!(cache.get((5, true)), None);
+        // swap_remove drops the removed slot, remaps `last_idx` -> `removed_idx`,
+        // and preserves unrelated cached siblings.
+        cache.set((100, false), 11);
+        cache.on_swap_remove(5, 11);
+        assert_eq!(cache.get((6, false)), None);
+        assert_eq!(cache.get((100, false)), Some(5));
+        assert_eq!(cache.get((7, true)), Some(6));
     }
 }
