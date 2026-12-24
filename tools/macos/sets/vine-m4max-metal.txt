@@ -27,8 +27,6 @@ VICTORY_D3D12_LEAN=2
 VICTORY_D3D12_COPY_ENCODERS=merge
 VICTORY_D3D12_BUFFER_POOL=1
 VICTORY_D3D12_BUFFER_POOL_MB=256
-VICTORY_D3D12_COMMIT_FIRST=128
-VICTORY_D3D12_COMMIT_EVERY=512
 
 # High-memory zero-copy direct title memory & GPU descriptor translation
 # (`fps30.txt` Step 1 + `VictoryTranslateHeapAhead`). Auto-off below 32 GiB.

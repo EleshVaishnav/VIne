@@ -560,72 +560,73 @@ pub(crate) fn sync_heaps() {
         static SYNC_PAGE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let batch_slots = sync_batch_slots();
+    let batched = batch_slots > 0;
+    let sync_range = |host: &host::HostHeap,
+                      count: u32,
+                      start: u64,
+                      step: u64,
+                      range_from: usize,
+                      range_to: usize,
+                      bytes: &[u8],
+                      gathered: &mut Vec<(u32, [u32; 3])>| {
+        let (first, last) = (
+            (range_from as u64 - start) / step,
+            (range_to as u64 - start).div_ceil(step),
+        );
+        let last = last.min(u64::from(count));
+        if first >= last {
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::SyncSlots, last.saturating_sub(first));
+        sync_stat(SyncStat::Slots, last.saturating_sub(first));
+        let checking = std::time::Instant::now();
+        if batched {
+            host.sync_slots_bytes_gathered(
+                first as u32,
+                last as u32,
+                start,
+                step,
+                range_from as u64,
+                bytes,
+                gathered,
+            );
+        } else {
+            host.sync_slots_bytes(
+                first as u32,
+                last as u32,
+                start,
+                step,
+                range_from as u64,
+                bytes,
+            );
+        }
+        sync_stat(SyncStat::CheckUs, checking.elapsed().as_micros() as u64);
+    };
+    // Makes what a heap's pages gathered (batched syncs), timed as checking
+    // slots, as when each page made its own.
+    let make = |heap: &Heap,
+                host: &host::HostHeap,
+                gathered: &mut Vec<(u32, [u32; 3])>,
+                start: u64,
+                step: u64| {
+        let making = std::time::Instant::now();
+        host.make_gathered_with_gpu(gathered, start, step, heap.gpu_records_va());
+        sync_stat(SyncStat::CheckUs, making.elapsed().as_micros() as u64);
+    };
+
     const SUB_PAGE: usize = 4 << 10;
     let page_size = crate::watch::PAGE;
     sync_stat(SyncStat::TakeUs, taking.elapsed().as_micros() as u64);
     // `VICTORY_DESCRIPTOR_STORES`: the adopted heap's marked slots.
     stores::sync_marked(batch_slots);
-
-    let sync_heap_pages = |start: u64, at: usize, ranges: &[(usize, usize)]| {
-        let batched = batch_slots > 0;
-        let sync_range = |host: &host::HostHeap,
-                          count: u32,
-                          start: u64,
-                          step: u64,
-                          range_from: usize,
-                          range_to: usize,
-                          bytes: &[u8],
-                          gathered: &mut Vec<(u32, [u32; 3])>| {
-            let (first, last) = (
-                (range_from as u64 - start) / step,
-                (range_to as u64 - start).div_ceil(step),
-            );
-            let last = last.min(u64::from(count));
-            if first >= last {
-                return;
-            }
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::SyncSlots, last.saturating_sub(first));
-            sync_stat(SyncStat::Slots, last.saturating_sub(first));
-            let checking = std::time::Instant::now();
-            if batched {
-                host.sync_slots_bytes_gathered(
-                    first as u32,
-                    last as u32,
-                    start,
-                    step,
-                    range_from as u64,
-                    bytes,
-                    gathered,
-                );
-            } else {
-                host.sync_slots_bytes(
-                    first as u32,
-                    last as u32,
-                    start,
-                    step,
-                    range_from as u64,
-                    bytes,
-                );
-            }
-            sync_stat(SyncStat::CheckUs, checking.elapsed().as_micros() as u64);
-        };
-        let make = |heap: &Heap,
-                    host: &host::HostHeap,
-                    gathered: &mut Vec<(u32, [u32; 3])>,
-                    start: u64,
-                    step: u64| {
-            let making = std::time::Instant::now();
-            host.make_gathered_with_gpu(gathered, start, step, heap.gpu_records_va());
-            sync_stat(SyncStat::CheckUs, making.elapsed().as_micros() as u64);
-        };
-
-        let mut page_buf = SYNC_PAGE_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
-        if page_buf.len() < page_size {
-            page_buf.resize(page_size, 0);
-        }
-        let mut gathered: Vec<(u32, [u32; 3])> = Vec::new();
-        for &(from, to) in ranges {
+    let mut page_buf = SYNC_PAGE_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    if page_buf.len() < page_size {
+        page_buf.resize(page_size, 0);
+    }
+    let mut gathered: Vec<(u32, [u32; 3])> = Vec::new();
+    for (start, at, ranges) in work {
+        for (from, to) in ranges {
             for page in (from & !(page_size - 1)..to).step_by(page_size) {
                 let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
                 if !heaps.iter().any(|&(s, _, h)| (s, h) == (start, at)) {
@@ -706,41 +707,10 @@ pub(crate) fn sync_heaps() {
             }
             gathered.clear();
         }
-        SYNC_PAGE_BUF.with(|b| {
-            *b.borrow_mut() = page_buf;
-        });
-    };
-
-    if work.len() >= 2 && crate::shadow::parallel_copies_enabled() {
-        crate::texture::in_parallel(work.len(), |i| {
-            let (start, at, ref ranges) = work[i];
-            sync_heap_pages(start, at, ranges);
-        });
-    } else if work.len() == 1 && crate::shadow::parallel_copies_enabled() {
-        let (start, at, ref ranges) = work[0];
-        let mut page_ranges: Vec<(usize, usize)> = Vec::new();
-        for &(from, to) in ranges {
-            for page in (from & !(page_size - 1)..to).step_by(page_size) {
-                let end = (page + page_size).min(to);
-                if page.max(from) < end {
-                    page_ranges.push((page.max(from), end));
-                }
-            }
-        }
-        if page_ranges.len() >= 4 {
-            let chunk_size = page_ranges.len().div_ceil(4);
-            let chunks: Vec<&[(usize, usize)]> = page_ranges.chunks(chunk_size).collect();
-            crate::texture::in_parallel(chunks.len(), |i| {
-                sync_heap_pages(start, at, chunks[i]);
-            });
-        } else {
-            sync_heap_pages(start, at, ranges);
-        }
-    } else {
-        for (start, at, ranges) in &work {
-            sync_heap_pages(*start, *at, ranges);
-        }
     }
+    SYNC_PAGE_BUF.with(|b| {
+        *b.borrow_mut() = page_buf;
+    });
 }
 
 /// Makes the views of slots `slots` that were left null (textures the title

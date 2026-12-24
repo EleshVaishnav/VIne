@@ -2421,7 +2421,7 @@ pub(crate) fn forget_reads(slots: &[u32]) {
 // shortcut: marks do not tell lists apart: a page that a withheld list and
 // another both wrote through views goes back unless the withheld list
 // declared it.
-pub(crate) const PARALLEL_REFRESH_MIN_BYTES: usize = 128 << 10;
+pub(crate) const PARALLEL_REFRESH_MIN_BYTES: usize = 512 << 10;
 pub(crate) const PARALLEL_COPY_BACK_MIN_BYTES: usize = 64 << 10;
 
 fn parallel_copies_enabled_value(value: Option<&std::ffi::OsStr>) -> bool {
