@@ -4868,3 +4868,76 @@ fn mask_meets(words: &[u32], threads: u32, rendezvous: bool) {
         (_, r) => panic!("{threads} rendezvous={rendezvous}: {:?}", r.map(|_| ())),
     }
 }
+
+#[test]
+fn fast_math_flags_shrink_minmax_legacy_mul_and_emit_valid_dxil() {
+    // Compute program doing v_max_f32, v_min_f32, v_mul_legacy_f32, v_med3_f32,
+    // v_add_f32, v_mul_f32, and v_endpgm.
+    let vop2 = |op: u32, dst: u32, src1: u32, src0: u32| -> u32 {
+        (op << 25) | (dst << 17) | (src1 << 9) | src0
+    };
+    let words: Vec<u32> = vec![
+        vop2(0x10, 1, 0, 256), // v_max_f32 v1, v0, v0
+        vop2(0x0F, 2, 1, 256), // v_min_f32 v2, v0, v1
+        vop2(0x07, 3, 2, 257), // v_mul_legacy_f32 v3, v1, v2
+        vop2(0x03, 4, 3, 258), // v_add_f32 v4, v2, v3
+        vop2(0x08, 5, 4, 259), // v_mul_f32 v5, v3, v4
+        0xBF81_0000,           // s_endpgm
+    ];
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 8,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Cs(ComputeIo {
+            rsrc2: 0,
+            threads: [32, 1, 1],
+        }),
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let p = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+    let st = structure::structure(&p).unwrap();
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let build = || {
+        lower(&Parts {
+            halves_rendezvous: false,
+            halves_first_meet: false,
+            halves_reduce_meet: false,
+            halves_wide_meet: false,
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: vec![],
+            outputs: vec![],
+            prims: vec![],
+            mesh_stride: 0,
+            atomic_locks: false,
+            atomic_lock_rounds: false,
+            atomic_umax: false,
+            racy_minmax: false,
+            bias_as_gradients: false,
+            host_wave32: true,
+            narrow_waves: false,
+            uav_size_level0: false,
+            view_marks: false,
+        })
+        .unwrap()
+    };
+    let exact = crate::emit::with_fast_math(false, false, false, false, build);
+    let fast_no_fmf = crate::emit::with_fast_math(true, true, false, true, build);
+    let fast_fmf = crate::emit::with_fast_math(true, true, true, true, build);
+    assert!(
+        fast_no_fmf.dxil.len() < exact.dxil.len(),
+        "fast lowering should shrink DXIL ({} vs {})",
+        fast_no_fmf.dxil.len(),
+        exact.dxil.len()
+    );
+    assert!(
+        fast_fmf.dxil.len() >= fast_no_fmf.dxil.len(),
+        "fast-math flags should be recorded on float binops"
+    );
+}

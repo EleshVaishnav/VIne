@@ -3811,3 +3811,34 @@ fn v_mov_and_cndmask_b32_modifiers_are_bitwise() {
     });
 }
 
+#[test]
+fn fast_math_and_dxil_fmf_run_on_metal() {
+    let vop2 = |op: u32, dst: u32, src1: u32, src0: u32| -> u32 {
+        (op << 25) | (dst << 17) | (src1 << 9) | src0
+    };
+    // Inputs live in v1..v3 (v0 is thread id). Compute ((max(v1, v2)).min(v3)) * v2 + v3 -> v0.
+    let body: [u32; 4] = [
+        vop2(0x10, 0, 2, 257), // v_max_f32 v0, v1, v2
+        vop2(0x0F, 0, 3, 256), // v_min_f32 v0, v0, v3
+        vop2(0x07, 0, 2, 256), // v_mul_legacy_f32 v0, v0, v2
+        vop2(0x03, 0, 3, 256), // v_add_f32 v0, v0, v3
+    ];
+    let shader = crate::emit::with_fast_math(true, true, true, true, || build_valu_cs(&body));
+    let inputs: Vec<[u32; 4]> = vec![
+        [1.0f32.to_bits(), 3.0f32.to_bits(), 2.0f32.to_bits(), 0],
+        [4.0f32.to_bits(), 2.0f32.to_bits(), 10.0f32.to_bits(), 0],
+        [(-5.0f32).to_bits(), 0.5f32.to_bits(), 1.5f32.to_bits(), 0],
+    ];
+    run_cases(&shader, &inputs, |backend, _, inp, got| {
+        let a = f32::from_bits(inp[0]);
+        let b = f32::from_bits(inp[1]);
+        let c = f32::from_bits(inp[2]);
+        let want = a.max(b).min(c) * b + c;
+        let actual = f32::from_bits(got);
+        assert!(
+            (actual - want).abs() < 1e-5,
+            "{backend}: fast_math({a}, {b}, {c}) = {actual}, want {want}"
+        );
+    });
+}
+

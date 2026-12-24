@@ -540,6 +540,10 @@ pub fn cap_barriers_refused() -> bool {
 thread_local! {
     static CAP_BARRIERS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static ROOT_BOUNDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAST_MINMAX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAST_LEGACY_MUL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DXIL_FAST_MATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAST_F16_FMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether accesses through the root views of a program that uses title
@@ -585,6 +589,114 @@ pub fn root_bounds() -> bool {
 pub fn vmem_align4() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_VMEM_ALIGN4").is_none_or(|v| v != "0"))
+}
+
+/// Master toggle for relaxed floating-point lowering (`VICTORY_FAST_MATH=1`,
+/// off by default). Enables [`fast_minmax`], [`fast_legacy_mul`], and
+/// [`fast_f16_fma`] together unless individually overridden.
+#[cfg(not(test))]
+fn fast_math_master() -> bool {
+    std::env::var("VICTORY_FAST_MATH").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Whether `v_min_f32`/`v_max_f32`/`v_min3_f32`/`v_max3_f32`/`v_med3_f32`
+/// (and their f16 counterparts) lower directly to DXIL `FMin`/`FMax` without
+/// bitcast denormal flushes or RDNA2 signed-zero fix-ups
+/// (`VICTORY_FAST_MINMAX=1` or `VICTORY_FAST_MATH=1`, off by default).
+pub fn fast_minmax() -> bool {
+    #[cfg(test)]
+    {
+        FAST_MINMAX.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("VICTORY_FAST_MINMAX").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => fast_math_master(),
+        })
+    }
+}
+
+/// Whether legacy float `mul`/`mac`/`mad` lower directly to plain `fmul`/`FMad`
+/// without zero-factor or denormal bitcast fix-ups (`VICTORY_FAST_LEGACY_MUL=1`
+/// or `VICTORY_FAST_MATH=1`, off by default).
+pub fn fast_legacy_mul() -> bool {
+    #[cfg(test)]
+    {
+        FAST_LEGACY_MUL.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("VICTORY_FAST_LEGACY_MUL").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => fast_math_master(),
+        })
+    }
+}
+
+/// Whether `v_fma_f16` lowers directly to `FMad` instead of the software
+/// TwoSum exact-rounding ladder (`VICTORY_FAST_F16_FMA=1` or
+/// `VICTORY_FAST_MATH=1`, off by default).
+pub fn fast_f16_fma() -> bool {
+    #[cfg(test)]
+    {
+        FAST_F16_FMA.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("VICTORY_FAST_F16_FMA").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => fast_math_master(),
+        })
+    }
+}
+
+/// Whether float DXIL binary ops (`fadd`/`fsub`/`fmul`) emit LLVM fast-math
+/// flags (`nnan ninf nsz arcp`) in bitcode (`VICTORY_DXIL_FAST_MATH=1`, off by
+/// default).
+pub fn dxil_fast_math() -> bool {
+    #[cfg(test)]
+    {
+        DXIL_FAST_MATH.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("VICTORY_DXIL_FAST_MATH").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => fast_math_master(),
+        })
+    }
+}
+
+/// Runs `f` with the relaxed float flags set on this thread (tests).
+#[cfg(test)]
+pub(crate) fn with_fast_math<R>(
+    minmax: bool,
+    legacy_mul: bool,
+    dxil_fmf: bool,
+    f16_fma: bool,
+    f: impl FnOnce() -> R,
+) -> R {
+    let was = (
+        FAST_MINMAX.replace(minmax),
+        FAST_LEGACY_MUL.replace(legacy_mul),
+        DXIL_FAST_MATH.replace(dxil_fmf),
+        FAST_F16_FMA.replace(f16_fma),
+    );
+    let r = f();
+    FAST_MINMAX.set(was.0);
+    FAST_LEGACY_MUL.set(was.1);
+    DXIL_FAST_MATH.set(was.2);
+    FAST_F16_FMA.set(was.3);
+    r
 }
 
 /// Runs `f` with [`root_bounds`] answering `on` on this thread.

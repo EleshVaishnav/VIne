@@ -343,6 +343,14 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
     let apart = options.host_wave32 && !options.halves_rendezvous;
     let cap_barriers = victory_shader::emit::cap_barriers_refused();
     let root_bounds = victory_shader::emit::root_bounds();
+    let fast_minmax = victory_shader::emit::fast_minmax();
+    let fast_legacy_mul = victory_shader::emit::fast_legacy_mul();
+    let fast_f16_fma = victory_shader::emit::fast_f16_fma();
+    let dxil_fmf = victory_shader::emit::dxil_fast_math();
+    let fast_bits = usize::from(fast_minmax)
+        | usize::from(fast_legacy_mul) << 1
+        | usize::from(fast_f16_fma) << 2
+        | usize::from(dxil_fmf) << 3;
     let limits = options.thread_limits;
     let first_meet = options.host_wave32 && options.halves_rendezvous && options.halves_first_meet;
     let reduce_meet =
@@ -356,6 +364,7 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
         && !apart
         && !cap_barriers
         && !root_bounds
+        && fast_bits == 0
         && !limits
         && !first_meet
         && !reduce_meet
@@ -379,7 +388,7 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
         | usize::from(root_bounds) << 12
         | usize::from(reduce_meet) << 13
         | usize::from(wide_meet) << 14;
-    BUILDS[n].get_or_init(|| {
+    let base = BUILDS[n].get_or_init(|| {
         let mut h = blake3::Hasher::new();
         h.update(build());
         if locks {
@@ -428,7 +437,33 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
             h.update(b"root view bounds");
         }
         *h.finalize().as_bytes()
-    })
+    });
+    if fast_bits == 0 {
+        return base;
+    }
+    static FAST_BUILDS: std::sync::Mutex<
+        Option<std::collections::HashMap<(usize, usize), &'static [u8; 32]>>,
+    > = std::sync::Mutex::new(None);
+    let mut map = FAST_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    *map.get_or_insert_with(Default::default)
+        .entry((n, fast_bits))
+        .or_insert_with(|| {
+            let mut h = blake3::Hasher::new();
+            h.update(base);
+            if fast_minmax {
+                h.update(b"fast minmax");
+            }
+            if fast_legacy_mul {
+                h.update(b"fast legacy mul");
+            }
+            if fast_f16_fma {
+                h.update(b"fast f16 fma");
+            }
+            if dxil_fmf {
+                h.update(b"dxil fast math");
+            }
+            Box::leak(Box::new(*h.finalize().as_bytes()))
+        })
 }
 
 pub(crate) fn runtime_options() -> victory_shader::emit::Options {

@@ -183,3 +183,19 @@ fn the_converter_leaves_fault_handlers_alone() {
     eprintln!("SIGSEGV/SIGBUS handlers before {before:x?}, after {after:x?}");
     assert_eq!(before, after, "the converter replaced the fault handlers");
 }
+
+#[test]
+fn the_converter_accepts_fast_math_flags() {
+    let converter = match Converter::load(&Converter::default_path()) {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("Metal Shader Converter not loaded ({why}): skipped");
+            return;
+        }
+    };
+    let fast_dxil = crate::emit::with_fast_math(true, true, true, true, || dxil(&program()));
+    let out = converter
+        .convert(&fast_dxil, "main")
+        .expect("converted fast-math DXIL");
+    assert_eq!(&out.metallib[..4], b"MTLB");
+}

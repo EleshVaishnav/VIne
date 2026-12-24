@@ -2788,6 +2788,9 @@ impl<'a> Lower<'a> {
     /// -0 ordered below +0 (RDNA2 ISA, `v_max_f32`), where the compare and
     /// select DXIL specifies gives either zero.
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
+        if super::fast_minmax() {
+            return self.binary(if max { 35 } else { 36 }, a, b);
+        }
         let (a, b) = (self.ftz(a), self.ftz(b));
         self.max_min_flushed(max, a, b)
     }
@@ -3050,6 +3053,12 @@ impl<'a> Lower<'a> {
     /// minimum of the three instead (the host's minimum skips NaNs, so that
     /// is the smallest number among them).
     fn med3(&mut self, a: V, b: V, third: V) -> V {
+        if super::fast_minmax() {
+            let lo = self.binary(36, a, b);
+            let hi = self.binary(35, a, b);
+            let t = self.binary(36, hi, third);
+            return self.binary(35, lo, t);
+        }
         let c = self.cur;
         let (a, b, third) = (self.ftz(a), self.ftz(b), self.ftz(third));
         let lo = self.max_min_flushed(false, a, b);
@@ -3143,6 +3152,9 @@ impl<'a> Lower<'a> {
     fn legacy_mul(&mut self, a: V, b: V) -> V {
         let c = self.cur;
         let m = self.s.m.bin(c, Bin::Mul, a, b);
+        if super::fast_legacy_mul() {
+            return m;
+        }
         let exp = self.s.m.i32(0x7F80_0000);
         let izero = self.s.m.i32(0);
         let is_zero = |l: &mut Self, v: V| {
@@ -6724,6 +6736,7 @@ impl<'a> Lower<'a> {
                     // On RDNA 2 the legacy encoding decodes as fused
                     // (`v_fma_legacy_f32`) and flushes its sources; the
                     // zero-factor rule of the legacy multiply comes with it.
+                    _ if super::fast_legacy_mul() => self.fmad(a, bb, acc),
                     _ => {
                         let (a, bb, acc) = (self.ftz(a), self.ftz(bb), self.ftz(acc));
                         self.legacy_fmad(a, bb, acc)
@@ -6739,8 +6752,12 @@ impl<'a> Lower<'a> {
             }
             "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let (a, bb, cc) = (self.ftz(a), self.ftz(bb), self.ftz(cc));
-                let r = self.legacy_fmad(a, bb, cc);
+                let r = if super::fast_legacy_mul() {
+                    self.fmad(a, bb, cc)
+                } else {
+                    let (a, bb, cc) = (self.ftz(a), self.ftz(bb), self.ftz(cc));
+                    self.legacy_fmad(a, bb, cc)
+                };
                 float(self, r)
             }
             "v_max3_f32" | "v_min3_f32" | "v_med3_f32" => {
@@ -7600,7 +7617,7 @@ impl<'a> Lower<'a> {
             } else {
                 self.half_fsrc(inst, 2)?
             };
-            if name == "v_fma_f16" && self.mode16 != Some(3) {
+            if name == "v_fma_f16" && self.mode16 != Some(3) && !super::fast_f16_fma() {
                 if v.omod != 0 {
                     return Err("an output modifier on a 16-bit operation");
                 }

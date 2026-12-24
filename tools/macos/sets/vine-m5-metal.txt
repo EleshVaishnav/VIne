@@ -8,6 +8,10 @@
 # Environment variables already set override lines here. Keep direct-memory
 # switches off on 16 GB unified memory to avoid wired-page OOM.
 
+# Fast math & shader lowering (direct FMin/FMax, plain fmul/FMad, fast FMA, LLVM FMF)
+VICTORY_FAST_MATH=1
+VICTORY_DXIL_FAST_MATH=1
+
 # Direct Metal host route (bypasses D3DMetal) + Metal batching defaults
 VICTORY_HOST=metal
 VICTORY_CLAMP_GROUPS=1
