@@ -183,6 +183,44 @@ fn fallback(keys: &[KeyState]) -> PadState {
     }
 }
 
+#[cfg(windows)]
+fn mouse_look_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_MOUSE_LOOK").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(windows)]
+fn mouse_sensitivity() -> f32 {
+    static SENS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SENS.get_or_init(|| {
+        std::env::var("VICTORY_MOUSE_SENS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.03)
+    })
+}
+
+/// Optional mouse-look overlay (`VICTORY_MOUSE_LOOK=1`): maps cursor delta to
+/// right-stick camera look and left/right mouse buttons to right/left triggers
+/// while the game window is focused.
+#[cfg(any(windows, test))]
+fn apply_mouse_look(mut pad: PadState, dx: f32, dy: f32, lmb: bool, rmb: bool, sens: f32) -> PadState {
+    if dx != 0.0 {
+        pad.right_x = (pad.right_x + dx * sens).clamp(-1.0, 1.0);
+    }
+    if dy != 0.0 {
+        pad.right_y = (pad.right_y - dy * sens).clamp(-1.0, 1.0);
+    }
+    if lmb {
+        pad.right_trigger = 1.0;
+    }
+    if rmb {
+        pad.left_trigger = 1.0;
+    }
+    pad
+}
+
 /// Combines `extra` (from `VICTORY_KEYS`) onto `base` (a physical host pad).
 #[cfg(any(test, feature = "diagnostics"))]
 fn merge_pad(base: PadState, extra: PadState) -> PadState {
@@ -558,7 +596,12 @@ impl State {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
         let fallback = (!any_pad).then(|| {
-            let base = fallback(&keys);
+            let mut base = fallback(&keys);
+            #[cfg(windows)]
+            if mouse_look_enabled() {
+                let (dx, dy, lmb, rmb) = host::sample_mouse_look();
+                base = apply_mouse_look(base, dx, dy, lmb, rmb, mouse_sensitivity());
+            }
             #[cfg(any(test, feature = "diagnostics"))]
             if !scripted.is_empty() {
                 return merge_pad(base, fallback(scripted));
@@ -1815,8 +1858,37 @@ mod host {
         XInputSetState,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
+        GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
     };
+
+    /// Samples mouse delta since the previous call and left/right mouse button
+    /// states while the game window is focused (`VICTORY_MOUSE_LOOK=1`).
+    pub(super) fn sample_mouse_look() -> (f32, f32, bool, bool) {
+        use std::sync::Mutex;
+        static LAST: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+        if !focused() {
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return (0.0, 0.0, false, false);
+        }
+        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        // SAFETY: plain query into a valid stack POINT.
+        let ok = unsafe { GetCursorPos(&mut pt) } != 0;
+        let (dx, dy) = if ok {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            let delta = match *last {
+                Some((lx, ly)) => ((pt.x - lx) as f32, (pt.y - ly) as f32),
+                None => (0.0, 0.0),
+            };
+            *last = Some((pt.x, pt.y));
+            delta
+        } else {
+            (0.0, 0.0)
+        };
+        // SAFETY: plain async key state queries for VK_LBUTTON / VK_RBUTTON.
+        let lmb = unsafe { GetAsyncKeyState(0x01) } < 0;
+        let rmb = unsafe { GetAsyncKeyState(0x02) } < 0;
+        (dx, dy, lmb, rmb)
+    }
 
     use super::*;
 
@@ -2758,5 +2830,21 @@ mod raw {
         assert!(!raw_report(std::ptr::null(), &mut report));
         assert!(report.is_null());
         assert!(!raw_report(std::ptr::null(), std::ptr::null_mut()));
+    }
+
+    #[test]
+    fn mouse_look_maps_delta_and_triggers() {
+        let base = PadState::default();
+        let out = apply_mouse_look(base, 10.0, -20.0, true, false, 0.03);
+        assert!((out.right_x - 0.3).abs() < 1e-6);
+        assert!((out.right_y - 0.6).abs() < 1e-6);
+        assert_eq!(out.right_trigger, 1.0);
+        assert_eq!(out.left_trigger, 0.0);
+
+        let clamped = apply_mouse_look(base, 100.0, 100.0, false, true, 0.03);
+        assert_eq!(clamped.right_x, 1.0);
+        assert_eq!(clamped.right_y, -1.0);
+        assert_eq!(clamped.right_trigger, 0.0);
+        assert_eq!(clamped.left_trigger, 1.0);
     }
 }

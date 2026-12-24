@@ -11,6 +11,9 @@
 # Fast math & shader lowering (direct FMin/FMax, plain fmul/FMad, fast FMA, LLVM FMF)
 VICTORY_FAST_MATH=1
 VICTORY_DXIL_FAST_MATH=1
+VICTORY_ATOMIC_UMAX=1
+VICTORY_ATOMIC_RACY=1
+VICTORY_MOUSE_LOOK=1
 
 # Direct Metal host route (bypasses D3DMetal) + Metal batching defaults
 VICTORY_HOST=metal
