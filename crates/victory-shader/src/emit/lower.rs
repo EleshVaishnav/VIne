@@ -2769,6 +2769,16 @@ impl<'a> Lower<'a> {
     /// A 32-bit denormal as the console's float mode reads it: a zero of its
     /// sign, decided on the bits (the host's own denormal mode varies).
     fn ftz(&mut self, f: V) -> V {
+        if super::fast_flush() {
+            return f;
+        }
+        if let Some(bits) = self.s.m.float_bits(f) {
+            let exp = bits & 0x7F80_0000;
+            let mant = bits & 0x007F_FFFF;
+            if exp != 0 || mant == 0 {
+                return f;
+            }
+        }
         let c = self.cur;
         let x = self.as_int(f);
         let (exp, sign, zero) = (
@@ -2846,6 +2856,9 @@ impl<'a> Lower<'a> {
     // shortcut: rounding toward +-infinity, or a mode not known at this
     // point (paths that set it differently join), rounds to nearest even.
     fn narrow16(&mut self, f: V) -> V {
+        if super::f16_host() {
+            return self.f32_to_f16(self.cur, f);
+        }
         let rtz = self.mode16 == Some(3);
         let c = self.cur;
         let x = self.as_int(f);

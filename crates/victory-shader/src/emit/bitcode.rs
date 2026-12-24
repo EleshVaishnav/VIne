@@ -329,6 +329,16 @@ impl Module {
         }
     }
 
+    pub fn float_bits(&self, v: V) -> Option<u32> {
+        match v {
+            V::Const(i) => match self.consts[i as usize].1 {
+                Const::Float(bits) => Some(bits),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub fn has_function(&self, name: &str) -> bool {
         self.func_ids.contains_key(name)
@@ -446,6 +456,12 @@ impl Module {
         if matches!(self.types[ty.0 as usize], TypeDef::Int(32)) {
             let av = self.int_value(a).map(|x| x as u32);
             let bv = self.int_value(b).map(|x| x as u32);
+            if a == b && matches!(op, Bin::And | Bin::Or) {
+                return a;
+            }
+            if a == b && matches!(op, Bin::And | Bin::Or) {
+                return a;
+            }
             match op {
                 Bin::Add | Bin::Or | Bin::Xor => {
                     if bv == Some(0) {
@@ -455,9 +471,17 @@ impl Module {
                         return b;
                     }
                 }
-                Bin::Sub => {
+                Bin::Sub | Bin::Shl | Bin::LShr | Bin::AShr => {
                     if bv == Some(0) {
                         return a;
+                    }
+                }
+                Bin::Mul => {
+                    if bv == Some(1) {
+                        return a;
+                    }
+                    if av == Some(1) {
+                        return b;
                     }
                 }
                 Bin::And => {

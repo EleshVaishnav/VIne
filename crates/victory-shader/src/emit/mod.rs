@@ -544,6 +544,8 @@ thread_local! {
     static FAST_LEGACY_MUL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DXIL_FAST_MATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAST_F16_FMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static F16_HOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAST_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether accesses through the root views of a program that uses title
@@ -676,6 +678,43 @@ pub fn dxil_fast_math() -> bool {
     }
 }
 
+/// Whether `narrow16` lowers directly to hardware `dx.op.legacyF32ToF16`
+/// instead of the ~50-instruction software bit-packing ladder
+/// (`VICTORY_F16_HOST=1` or `VICTORY_FAST_MATH=1`, off by default).
+pub fn f16_host() -> bool {
+    #[cfg(test)]
+    {
+        F16_HOST.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("VICTORY_F16_HOST").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => fast_math_master(),
+        })
+    }
+}
+
+/// Whether `ftz` skips software denormal bitcast flushing
+/// (`VICTORY_FAST_FLUSH=1` or `VICTORY_FAST_MATH=1`, off by default).
+pub fn fast_flush() -> bool {
+    #[cfg(test)]
+    {
+        FAST_FLUSH.get()
+    }
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("VICTORY_FAST_FLUSH").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => fast_math_master(),
+        })
+    }
+}
+
 /// Runs `f` with the relaxed float flags set on this thread (tests).
 #[cfg(test)]
 pub(crate) fn with_fast_math<R>(
@@ -690,12 +729,16 @@ pub(crate) fn with_fast_math<R>(
         FAST_LEGACY_MUL.replace(legacy_mul),
         DXIL_FAST_MATH.replace(dxil_fmf),
         FAST_F16_FMA.replace(f16_fma),
+        F16_HOST.replace(minmax),
+        FAST_FLUSH.replace(minmax),
     );
     let r = f();
     FAST_MINMAX.set(was.0);
     FAST_LEGACY_MUL.set(was.1);
     DXIL_FAST_MATH.set(was.2);
     FAST_F16_FMA.set(was.3);
+    F16_HOST.set(was.4);
+    FAST_FLUSH.set(was.5);
     r
 }
 

@@ -347,10 +347,14 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
     let fast_legacy_mul = victory_shader::emit::fast_legacy_mul();
     let fast_f16_fma = victory_shader::emit::fast_f16_fma();
     let dxil_fmf = victory_shader::emit::dxil_fast_math();
+    let f16_host = victory_shader::emit::f16_host();
+    let fast_flush = victory_shader::emit::fast_flush();
     let fast_bits = usize::from(fast_minmax)
         | usize::from(fast_legacy_mul) << 1
         | usize::from(fast_f16_fma) << 2
-        | usize::from(dxil_fmf) << 3;
+        | usize::from(dxil_fmf) << 3
+        | usize::from(f16_host) << 4
+        | usize::from(fast_flush) << 5;
     let limits = options.thread_limits;
     let first_meet = options.host_wave32 && options.halves_rendezvous && options.halves_first_meet;
     let reduce_meet =
@@ -461,6 +465,12 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
             }
             if dxil_fmf {
                 h.update(b"dxil fast math");
+            }
+            if f16_host {
+                h.update(b"f16 host convert");
+            }
+            if fast_flush {
+                h.update(b"fast flush");
             }
             Box::leak(Box::new(*h.finalize().as_bytes()))
         })
